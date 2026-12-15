@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+P=${1:-8}
+LANG_CODE=${2:-EN}
+: "${FACT_DATA:?source \$FACT_BASE/fact_env.sh first}"
+export SRC="$FACT_DATA/data/raw/emilia_tars/Emilia/$LANG_CODE"
+export DST="$FACT_DATA/data/raw/emilia/$LANG_CODE"
+mkdir -p "$DST"
+
+# Workers rename .extracting dirs and delete tars while these run, so find
+# can hit vanished entries: ignore those errors rather than abort.
+count_done() {
+    { find "$DST" -maxdepth 1 -type d -name "${LANG_CODE}-*" ! -name "*.extracting" 2>/dev/null || true; } | wc -l
+}
+count_tars() {
+    { find "$SRC" -maxdepth 1 -name "*.tar" 2>/dev/null || true; } | wc -l
+}
+
+start_done=$(count_done)
+start_tars=$(count_tars)
+total=$((start_done + start_tars))
+echo "extracting with P=$P: $start_done already done, $start_tars tars to go (total $total)"
+[ "$start_tars" -eq 0 ] && { echo "nothing to extract"; exit 0; }
+
+# Progress line, refreshed in the background while xargs works.
+(
+    set +e  # the monitor must never die on a transient error
+    while sleep 15; do
+        d=$(count_done); l=$(count_tars)
+        pct=$((100 * d / total))
+        printf "\r[%s] %d/%d extracted (%d%%), %d tars left    " \
+               "$(date +%H:%M:%S)" "$d" "$total" "$pct" "$l"
+    done
+) &
+MON=$!
+trap 'kill $MON 2>/dev/null || true; echo' EXIT
+
+cd "$SRC"
+ls ./*.tar 2>/dev/null | xargs -r -P "$P" -I{} bash -c '
+    t="{}"; stem=$(basename "$t" .tar); d="$DST/$stem"
+    [ -d "$d" ] && { rm -f "$SRC/$t"; exit 0; }
+    tmp="$d.extracting"; rm -rf "$tmp"; mkdir -p "$tmp"
+    tar -xf "$SRC/$t" -C "$tmp" && mv "$tmp" "$d" && rm "$SRC/$t"
+'
+
+kill $MON 2>/dev/null || true
+echo
+echo "EXTRACTION COMPLETE: $(count_done)/$total dirs in $DST"
+echo "cleanup: rm -rf \"$FACT_DATA/data/raw/emilia_tars/.cache\""
